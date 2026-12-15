@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { contactFormSchema } from '@/lib/validators';
 import { Client } from '@notionhq/client';
+import { Resend } from 'resend';
 
 const notion = new Client({ auth: process.env.NOTION_API_KEY });
 const NOTION_DATABASE_ID = process.env.NOTION_DATABASE_ID;
@@ -45,6 +46,39 @@ export async function POST(request: Request) {
                 'Source': { select: { name: 'Inbound' } },
             },
         });
+
+        // Email a copy without changing the existing Notion delivery.
+        // A notification failure must not make visitors retry a saved lead.
+        const apiKey = process.env.RESEND_API_KEY;
+        if (apiKey) {
+            try {
+                const resend = new Resend(apiKey);
+                const { error } = await resend.emails.send({
+                    from: `Digital Helper <${process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev'}>`,
+                    to: ['digitalhelperwebsite@gmail.com'],
+                    replyTo: data.email,
+                    subject: 'New Digital Helper website inquiry',
+                    text: [
+                        `Name: ${data.fullName}`,
+                        `Email: ${data.email}`,
+                        data.phone && `Phone: ${data.phone}`,
+                        data.company && `Company: ${data.company}`,
+                        data.website && `Website: ${data.website}`,
+                        `Service: ${serviceLabel}`,
+                        '',
+                        data.message || '',
+                    ].filter(line => line !== undefined && line !== null).join('\n'),
+                });
+
+                if (error) {
+                    console.error('[notion-leads] Gmail notification rejected:', error.name);
+                }
+            } catch {
+                console.error('[notion-leads] Gmail notification failed');
+            }
+        } else {
+            console.warn('[notion-leads] RESEND_API_KEY missing; Gmail notification skipped');
+        }
 
         return NextResponse.json({ success: true, message: 'Lead submitted to Notion CRM' });
     } catch (error) {
